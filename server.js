@@ -1,3 +1,4 @@
+const {prompt:nutritionPrompt, NutritionError, plausibleProfile, checkedRecognition} = require('./nutrition.js');
 const http=require('node:http'), fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
 const root=__dirname, db=new DatabaseSync(path.join(root,'data.sqlite')); db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS foods(id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS entries(id TEXT PRIMARY KEY, date TEXT NOT NULL, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS capture_entries(request_id TEXT NOT NULL, entry_id TEXT NOT NULL, PRIMARY KEY(request_id, entry_id));`);
@@ -76,9 +77,17 @@ function captureResult(requestId) {
 
 function json(res,status,data){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data))}
 async function read(req){let s='';for await(const c of req){s+=c;if(s.length>2e6)throw Error('Anfrage zu groß.')}return JSON.parse(s||'{}')}
-async function ai(s,text,foods){if(!s.apiKey||!s.model)throw Error('Bitte zuerst API-Schlüssel und Modell in den Einstellungen speichern.');const base=new URL(s.baseUrl);if(base.protocol!=='https:')throw Error('Die API-URL muss HTTPS verwenden.');const endpoint=s.baseUrl.replace(/\/$/,'')+'/chat/completions';const prompt=`Du bist ein Ernährungserfassungsdienst. Antworte ausschließlich als JSON: {"items":[{"name":"...","brand":"","variant":"","quantity":1,"unit":"Stück","grams":0,"calories":90,"protein":8,"carbs":0.5,"fat":6,"meal":"breakfast|lunch|dinner|snack|","source":"estimated","foodId":""}],"question":""}. Nährwerte gelten pro genannter Einheit, niemals für die Gesamtmenge. Bei Gramm als Einheit Nährwerte pro Gramm angeben. Unterscheide Marken, Größen, roh und gekocht. Nutze foodId nur bei eindeutig passendem vorhandenen Produkt einschließlich Marke und Variante. Wenn wesentliche Angaben fehlen, stelle eine kurze Frage in question und gib keine Items zurück. Keine Datenbankoperationen. Bekannte Lebensmittel: ${JSON.stringify(foods).slice(0,30000)}`;
-const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+decrypt(s.apiKey)},body:JSON.stringify({model:s.model,messages:[{role:'system',content:prompt},{role:'user',content:text}],temperature:0.1,response_format:{type:'json_object'}}),signal:AbortSignal.timeout(60000)});if(!response.ok)throw Error('KI-Anbieter meldet HTTP '+response.status+'. Bitte Konfiguration prüfen.');const result=await response.json();let parsed;try{parsed=JSON.parse(result.choices[0].message.content)}catch{throw Error('Die KI hat kein gültiges JSON zurückgegeben.')}if(!Array.isArray(parsed.items)||parsed.items.length>50)throw Error('Ungültiges KI-Antwortformat.');return parsed}
-const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://localhost');if(!u.pathname.startsWith('/api/')){let p=u.pathname==='/'?'index.html':u.pathname.slice(1);if(!['index.html','app.js','browser-store.js','style.css','manifest.json','sw.js','icon.svg','apple-touch-icon.png'].includes(p))return json(res,404,{error:'Nicht gefunden'});res.writeHead(200,{'Content-Type':p.endsWith('.html')?'text/html; charset=utf-8':p.endsWith('.css')?'text/css; charset=utf-8':p.endsWith('.png')?'image/png':p.endsWith('.svg')?'image/svg+xml':p.endsWith('.json')?'application/json':'application/javascript; charset=utf-8','X-Content-Type-Options':'nosniff'});return fs.createReadStream(path.join(root,p)).pipe(res)}
+function relevantFoods(foods, text) {
+  const words = new Set(normalize(text).split(' ').filter(word => word.length >= 3));
+  return foods.filter(profile => plausibleProfile(profile) &&
+    (normalize([profile.name,profile.brand,profile.aliases].join(' ')).split(' ').some(word => words.has(word)) ||
+      (identity(profile).name === 'ei' && /\bei(?:er)?\b/.test(normalize(text)))));
+}
+
+async function ai(s,text,foods,retry=false){if(!s.apiKey||!s.model)throw Error('Bitte zuerst API-Schlüssel und Modell in den Einstellungen speichern.');const base=new URL(s.baseUrl);if(base.protocol!=='https:')throw Error('Die API-URL muss HTTPS verwenden.');const endpoint=s.baseUrl.replace(/\/$/,'')+'/chat/completions';const prompt = nutritionPrompt + (retry ? ' Korrigiere besonders die Basis pro 100 g und die Portionsgewichte.' : '') +
+  ' Passende gespeicherte Lebensmittel: ' + JSON.stringify(relevantFoods(foods, text)).slice(0,12000);
+const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+decrypt(s.apiKey)},body:JSON.stringify({model:s.model,messages:[{role:'system',content:prompt},{role:'user',content:text}],temperature:0.1,response_format:{type:'json_object'}}),signal:AbortSignal.timeout(60000)});if(!response.ok)throw Error('KI-Anbieter meldet HTTP '+response.status+'. Bitte Konfiguration prüfen.');const result=await response.json();let parsed;try{parsed=JSON.parse(result.choices[0].message.content)}catch{throw new NutritionError('Die KI hat kein gültiges JSON zurückgegeben.')}if(!Array.isArray(parsed.items)||parsed.items.length>50)throw new NutritionError('Ungültiges KI-Antwortformat.');return parsed}
+const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://localhost');if(!u.pathname.startsWith('/api/')){let p=u.pathname==='/'?'index.html':u.pathname.slice(1);if(!['index.html','app.js','browser-store.js','nutrition.js','style.css','manifest.json','sw.js','icon.svg','apple-touch-icon.png'].includes(p))return json(res,404,{error:'Nicht gefunden'});res.writeHead(200,{'Content-Type':p.endsWith('.html')?'text/html; charset=utf-8':p.endsWith('.css')?'text/css; charset=utf-8':p.endsWith('.png')?'image/png':p.endsWith('.svg')?'image/svg+xml':p.endsWith('.json')?'application/json':'application/javascript; charset=utf-8','X-Content-Type-Options':'nosniff'});return fs.createReadStream(path.join(root,p)).pipe(res)}
 if(req.headers.origin && new URL(req.headers.origin).host!==req.headers.host)throw Error('Ungültiger Ursprung.');const body=req.method==='GET'?{}:await read(req), id=u.searchParams.get('id');
 if(u.pathname==='/api/state'&&req.method==='GET'){let s=getSettings();delete s.apiKey;return json(res,200,{settings:s,hasKey:!!getSettings().apiKey,foods:all('foods'),entries:all('entries')})}
 if(u.pathname==='/api/settings'&&req.method==='POST'){let s=getSettings();for(const k of ['calories','protein','carbs','fat'])s[k]=num(body[k]);for(const k of ['breakfast','lunch','snack','dinner','late']){if(!/^\d\d:\d\d$/.test(body[k]))throw Error('Ungültige Uhrzeit.');s[k]=body[k]}if(![s.breakfast,s.lunch,s.snack,s.dinner,s.late].every((v,i,a)=>i===0||v>a[i-1]))throw Error('Mahlzeitenzeiten müssen aufsteigend sein.');s.baseUrl=String(body.baseUrl||'');s.model=String(body.model||'');s.theme=body.theme==='dark'?'dark':'light';if(body.apiKey)s.apiKey=encrypt(String(body.apiKey));db.prepare('INSERT OR REPLACE INTO settings VALUES (1,?)').run(JSON.stringify(s));return json(res,200,{ok:true})}
@@ -108,22 +117,26 @@ if(u.pathname==='/api/recognize'&&req.method==='POST'){
   if (typeof body.requestId !== 'string' || !body.requestId || typeof body.text !== 'string' || !body.text.trim()) throw Error('Eingabe fehlt.');
   const requestId = body.requestId;
   if (hasRequest(requestId)) return json(res,200,captureResult(requestId));
-  const result = await ai(getSettings(),body.text,all('foods'));
+  const settings = getSettings(), known = all('foods');
+  const result = await checkedRecognition(retry => ai(settings,body.text,known,retry));
   if (hasRequest(requestId)) return json(res,200,captureResult(requestId));
   if (result.question) return json(res,200,{question:String(result.question)});
   if (!result.items.length) return json(res,200,{count:0,entries:[]});
 
   transaction(() => {
     const foods = all('foods');
-    for (const raw of result.items) {
-      const candidate = food({...raw, id:undefined, source:'estimated'});
-      const match = matchingFood({...candidate, foodId:raw.foodId}, foods);
-      let profile = match;
-      if (!profile) {
-        profile = saveFood(candidate);
-        foods.push(profile);
+    for (const {raw,nutrition} of result.items) {
+      const proposed = food(nutrition);
+      const lookup = {...proposed,foodId:raw.foodId};
+      const usable = matchingFood(lookup,foods.filter(plausibleProfile));
+      const outdated = usable ? undefined : matchingFood(lookup,foods);
+      const profile = usable || saveFood({...proposed,id:outdated?.id || proposed.id,aliases:outdated?.aliases || ''});
+      if (!usable) {
+        const index = foods.findIndex(item => item.id === profile.id);
+        if (index < 0) foods.push(profile);
+        else foods[index] = profile;
       }
-      const quantity = quantityForProfile(raw, profile);
+      const quantity = quantityForProfile({...nutrition,quantity:raw.quantity}, profile);
       const saved = saveEntry({
         ...profile, id:uid(), foodId:profile.id, quantity, date:body.date, time:body.time,
         meal:['breakfast','lunch','dinner','snack'].includes(raw.meal)?raw.meal:body.meal,

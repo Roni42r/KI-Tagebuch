@@ -1,6 +1,7 @@
 // Static deployment: data stays in the browser's IndexedDB.
 window.browserStore = (() => {
 'use strict';
+const {prompt:nutritionPrompt, NutritionError, plausibleProfile, checkedRecognition} = window.mahlzeitNutrition;
 const defaults={calories:2000,protein:120,carbs:220,fat:70,breakfast:'04:00',lunch:'12:00',snack:'16:00',dinner:'18:00',late:'22:00',baseUrl:'https://api.nano-gpt.com/api/v1',model:'',theme:'light'};
 const uid=()=>crypto.randomUUID();
 function recordId(value) {
@@ -52,8 +53,16 @@ function quantityForProfile(raw, profile) {
   throw Error('Die Menge passt nicht zur gespeicherten Einheit. Bitte gib die Menge in „' + profile.unit + '“ an.');
 }
 
-async function ai(s,text,foods){if(!s.apiKey||!s.model)throw Error('Bitte zuerst API-Schlüssel und Modell in den Einstellungen speichern.');const base=new URL(s.baseUrl);if(base.protocol!=='https:')throw Error('Die API-URL muss HTTPS verwenden.');const endpoint=s.baseUrl.replace(/\/$/,'')+'/chat/completions';const prompt=`Du bist ein Ernährungserfassungsdienst. Antworte ausschließlich als JSON: {"items":[{"name":"...","brand":"","variant":"","quantity":1,"unit":"Stück","grams":0,"calories":90,"protein":8,"carbs":0.5,"fat":6,"meal":"breakfast|lunch|dinner|snack|","source":"estimated","foodId":""}],"question":""}. Nährwerte gelten pro genannter Einheit, niemals für die Gesamtmenge. Bei Gramm als Einheit Nährwerte pro Gramm angeben. Unterscheide Marken, Größen, roh und gekocht. Nutze foodId nur bei eindeutig passendem vorhandenen Produkt einschließlich Marke und Variante. Wenn wesentliche Angaben fehlen, stelle eine kurze Frage in question und gib keine Items zurück. Keine Datenbankoperationen. Bekannte Lebensmittel: ${JSON.stringify(foods).slice(0,30000)}`;
-const response=await fetch(endpoint,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','Authorization':'Bearer '+s.apiKey},body:JSON.stringify({model:s.model,messages:[{role:'system',content:prompt},{role:'user',content:text}],temperature:0.1,response_format:{type:'json_object'}}),signal:AbortSignal.timeout(60000)});if(!response.ok)throw Error('KI-Anbieter meldet HTTP '+response.status+'. Bitte Konfiguration prüfen.');const result=await response.json();let parsed;try{parsed=JSON.parse(result.choices[0].message.content)}catch{throw Error('Die KI hat kein gültiges JSON zurückgegeben.')}if(!Array.isArray(parsed.items)||parsed.items.length>50)throw Error('Ungültiges KI-Antwortformat.');return parsed}
+function relevantFoods(foods, text) {
+  const words = new Set(normalize(text).split(' ').filter(word => word.length >= 3));
+  return foods.filter(profile => plausibleProfile(profile) &&
+    (normalize([profile.name,profile.brand,profile.aliases].join(' ')).split(' ').some(word => words.has(word)) ||
+      (identity(profile).name === 'ei' && /\bei(?:er)?\b/.test(normalize(text)))));
+}
+
+async function ai(s,text,foods,retry=false){if(!s.apiKey||!s.model)throw Error('Bitte zuerst API-Schlüssel und Modell in den Einstellungen speichern.');const base=new URL(s.baseUrl);if(base.protocol!=='https:')throw Error('Die API-URL muss HTTPS verwenden.');const endpoint=s.baseUrl.replace(/\/$/,'')+'/chat/completions';const prompt = nutritionPrompt + (retry ? ' Korrigiere besonders die Basis pro 100 g und die Portionsgewichte.' : '') +
+  ' Passende gespeicherte Lebensmittel: ' + JSON.stringify(relevantFoods(foods, text)).slice(0,12000);
+const response=await fetch(endpoint,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','Authorization':'Bearer '+s.apiKey},body:JSON.stringify({model:s.model,messages:[{role:'system',content:prompt},{role:'user',content:text}],temperature:0.1,response_format:{type:'json_object'}}),signal:AbortSignal.timeout(60000)});if(!response.ok)throw Error('KI-Anbieter meldet HTTP '+response.status+'. Bitte Konfiguration prüfen.');const result=await response.json();let parsed;try{parsed=JSON.parse(result.choices[0].message.content)}catch{throw new NutritionError('Die KI hat kein gültiges JSON zurückgegeben.')}if(!Array.isArray(parsed.items)||parsed.items.length>50)throw new NutritionError('Ungültiges KI-Antwortformat.');return parsed}
 
 const settingsFields = ['calories','protein','carbs','fat','breakfast','lunch','snack','dinner','late','baseUrl','model'];
 let opening;
@@ -145,7 +154,8 @@ async function recognize(body) {
   if (Object.hasOwn(current.captures,requestId)) return receipt(current,requestId);
   let result;
   try {
-    result = await ai(await providerSettings(current),body.text,current.foods);
+    const settings = await providerSettings(current);
+    result = await checkedRecognition(retry => ai(settings,body.text,current.foods,retry));
   } catch (error) {
     if (error instanceof TypeError) throw Error('KI-Verbindung fehlgeschlagen. Prüfe das Internet und ob dein Anbieter Anfragen aus dem Browser erlaubt.');
     throw error;
@@ -154,11 +164,14 @@ async function recognize(body) {
   if (!result.items.length) return {count:0,entries:[]};
   return useData(data => {
     if (Object.hasOwn(data.captures,requestId)) return receipt(data,requestId);
-    data.captures[requestId] = result.items.map(raw => {
-      const candidate = food({...raw,id:undefined,source:'estimated'});
-      const profile = matchingFood({...candidate,foodId:raw.foodId},data.foods) || upsert(data.foods,candidate);
+    data.captures[requestId] = result.items.map(({raw,nutrition}) => {
+      const proposed = food(nutrition);
+      const lookup = {...proposed,foodId:raw.foodId};
+      const usable = matchingFood(lookup,data.foods.filter(plausibleProfile));
+      const outdated = usable ? undefined : matchingFood(lookup,data.foods);
+      const profile = usable || upsert(data.foods,{...proposed,id:outdated?.id || proposed.id,aliases:outdated?.aliases || ''});
       const saved = entry({...profile,id:uid(),foodId:profile.id,
-        quantity:quantityForProfile(raw,profile),date:body.date,time:body.time,
+        quantity:quantityForProfile({...nutrition,quantity:raw.quantity},profile),date:body.date,time:body.time,
         meal:['breakfast','lunch','dinner','snack'].includes(raw.meal) ? raw.meal : body.meal});
       upsert(data.entries,saved);
       return saved.id;
