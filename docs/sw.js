@@ -1,6 +1,6 @@
 const scope = self.registration.scope;
-const cacheName = 'mahlzeit-v9:' + scope;
-const assets = ['','index.html','app.js?v=9','browser-store.js?v=9','style.css?v=9','manifest.json','apple-touch-icon.png','icon.svg'];
+const cacheName = 'mahlzeit-v10:' + scope;
+const assets = ['','index.html','app.js?v=10','browser-store.js?v=10','style.css?v=10','manifest.json','apple-touch-icon.png','icon.svg'];
 const urls = new Set(assets.map(file => new URL(file,scope).href));
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets.map(file => new URL(file,scope)))).then(() => self.skipWaiting()));
