@@ -1,4 +1,4 @@
-const {prompt:nutritionPrompt, NutritionError, plausibleProfile, checkedRecognition} = require('./nutrition.js');
+const {prompt:nutritionPrompt, NutritionError, plausibleProfile, checkedRecognition, normalizeMealText, simpleEggs} = require('./nutrition.js');
 const http=require('node:http'), fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
 const root=__dirname, db=new DatabaseSync(path.join(root,'data.sqlite')); db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS foods(id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS entries(id TEXT PRIMARY KEY, date TEXT NOT NULL, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS capture_entries(request_id TEXT NOT NULL, entry_id TEXT NOT NULL, PRIMARY KEY(request_id, entry_id));`);
@@ -33,7 +33,7 @@ function normalize(value = '') {
 function identity(item) {
   let name = normalize(item.name);
   let variant = normalize(item.variant).replace(/^(grosse|size) /,'');
-  const egg = /^(?:(m|l|xl) (?:huhner)?eier?|(?:huhner)?eier?(?: (?:grosse )?(m|l|xl))?)$/.exec(name);
+  const egg = /^(?:(s|m|l|xl) (?:huhner)?eier?|(?:huhner)?eier?(?: (?:grosse )?(s|m|l|xl))?)$/.exec(name);
   if (egg) {
     name = 'ei';
     variant ||= egg[1] || egg[2] || '';
@@ -84,7 +84,7 @@ function relevantFoods(foods, text) {
       (identity(profile).name === 'ei' && /\bei(?:er)?\b/.test(normalize(text)))));
 }
 
-async function ai(s,text,foods,retry=false){if(!s.apiKey||!s.model)throw Error('Bitte zuerst API-Schlüssel und Modell in den Einstellungen speichern.');const base=new URL(s.baseUrl);if(base.protocol!=='https:')throw Error('Die API-URL muss HTTPS verwenden.');const endpoint=s.baseUrl.replace(/\/$/,'')+'/chat/completions';const prompt = nutritionPrompt + (retry ? ' Korrigiere besonders die Basis pro 100 g und die Portionsgewichte.' : '') +
+async function ai(s,text,foods,retry=false){if(!s.apiKey||!s.model)throw Error('Bitte zuerst API-Schlüssel und Modell in den Einstellungen speichern.');const base=new URL(s.baseUrl);if(base.protocol!=='https:')throw Error('Die API-URL muss HTTPS verwenden.');const endpoint=s.baseUrl.replace(/\/$/,'')+'/chat/completions';const prompt = nutritionPrompt + (retry ? ' Nutze plausible Standardwerte. Antworte mit Einträgen ohne Rückfrage und prüfe die Basis pro 100 g.' : '') +
   ' Passende gespeicherte Lebensmittel: ' + JSON.stringify(relevantFoods(foods, text)).slice(0,12000);
 const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+decrypt(s.apiKey)},body:JSON.stringify({model:s.model,messages:[{role:'system',content:prompt},{role:'user',content:text}],temperature:0.1,response_format:{type:'json_object'}}),signal:AbortSignal.timeout(60000)});if(!response.ok)throw Error('KI-Anbieter meldet HTTP '+response.status+'. Bitte Konfiguration prüfen.');const result=await response.json();let parsed;try{parsed=JSON.parse(result.choices[0].message.content)}catch{throw new NutritionError('Die KI hat kein gültiges JSON zurückgegeben.')}if(!Array.isArray(parsed.items)||parsed.items.length>50)throw new NutritionError('Ungültiges KI-Antwortformat.');return parsed}
 const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://localhost');if(!u.pathname.startsWith('/api/')){let p=u.pathname==='/'?'index.html':u.pathname.slice(1);if(!['index.html','app.js','browser-store.js','nutrition.js','style.css','manifest.json','sw.js','icon.svg','apple-touch-icon.png'].includes(p))return json(res,404,{error:'Nicht gefunden'});res.writeHead(200,{'Content-Type':p.endsWith('.html')?'text/html; charset=utf-8':p.endsWith('.css')?'text/css; charset=utf-8':p.endsWith('.png')?'image/png':p.endsWith('.svg')?'image/svg+xml':p.endsWith('.json')?'application/json':'application/javascript; charset=utf-8','X-Content-Type-Options':'nosniff'});return fs.createReadStream(path.join(root,p)).pipe(res)}
@@ -118,9 +118,8 @@ if(u.pathname==='/api/recognize'&&req.method==='POST'){
   const requestId = body.requestId;
   if (hasRequest(requestId)) return json(res,200,captureResult(requestId));
   const settings = getSettings(), known = all('foods');
-  const result = await checkedRecognition(retry => ai(settings,body.text,known,retry));
+  const result = simpleEggs(body.text) || await checkedRecognition(retry => ai(settings,normalizeMealText(body.text),known,retry));
   if (hasRequest(requestId)) return json(res,200,captureResult(requestId));
-  if (result.question) return json(res,200,{question:String(result.question)});
   if (!result.items.length) return json(res,200,{count:0,entries:[]});
 
   transaction(() => {
