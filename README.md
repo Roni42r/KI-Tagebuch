@@ -2,7 +2,15 @@
 
 Eine lokal betriebene Web-App mit SQLite, deutscher Oberfläche und serverseitiger Anbindung einer OpenAI-kompatiblen Chat-Completions-API. Node.js 24 oder neuer ist erforderlich. Es sind keine npm-Pakete erforderlich.
 
-## Start
+## GitHub Pages und iPhone
+
+Lade die Dateien aus dem GitHub-Pages-Paket in das Hauptverzeichnis des Repositorys. In GitHub unter Settings → Pages veröffentlicht der Branch main aus /(root). Öffne anschließend die veröffentlichte URL in Safari und wähle Teilen → Zum Home-Bildschirm. Ein Computer oder Node-Server muss dafür nicht laufen.
+
+Die Daten der GitHub-Pages-Version bleiben im Browser auf dem jeweiligen Gerät und werden nicht mit GitHub oder anderen Geräten synchronisiert. Vorhandene Einträge lassen sich über Einstellungen → Daten exportieren aus der alten Version und über Daten importieren auf dem iPhone übernehmen. Der Export enthält keinen API-Schlüssel.
+
+Für KI auf dem iPhone trage unter Einstellungen die Base-URL, deinen Modellnamen und deinen Schlüssel ein. NanoGPT verwendet https://api.nano-gpt.com/api/v1. Die Anfrage geht vom geöffneten Browser direkt an den Anbieter. Der Schlüssel wird lokal verschlüsselt gespeichert und der Website-Quellcode enthält ihn nicht. Andere Anbieter müssen Anfragen aus dem Browser erlauben. Die lokale SQLite-Version kann weiterhin separat genutzt werden.
+
+## Lokal mit Node starten
 
 1. Node.js 24 oder neuer installieren.
 2. In diesem Ordner `node server.js` ausführen.

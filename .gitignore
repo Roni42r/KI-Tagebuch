@@ -1,0 +1,4 @@
+.secret-key
+data.sqlite*
+.env
+.env.*
