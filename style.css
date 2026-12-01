@@ -197,3 +197,22 @@ dialog::backdrop { background: #000a; backdrop-filter: blur(5px) }
 .receipt-entry + .receipt-entry { border-top: 1px solid #ffffff19 }
 .entry-save-options { display: grid; gap: 8px; margin-top: 18px }
 .entry-save-options small { line-height: 1.4 }
+
+.macro-balance { margin-top: 16px; padding: 13px; border: 1px solid var(--line); border-radius: 14px; background: var(--field) }
+.macro-balance-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 5px }
+.macro-balance output { font-weight: 750; font-variant-numeric: tabular-nums; white-space: nowrap }
+.macro-balance output[data-state="ok"] { color: var(--accent) }
+.macro-balance output[data-state="warning"] { color: #ffbe82 }
+.macro-balance p { margin: 8px 0 11px }
+.macro-balance button { width: 100% }
+.macro-balance button:disabled { cursor: default }
+.form-grid > .field { grid-template-columns: minmax(0,1fr) }
+.field input[type="time"], .field input[type="date"] { display: block; max-width: 100%; -webkit-appearance: none; appearance: none }
+.field input::-webkit-date-and-time-value { text-align: left; min-width: 0 }
+
+@media (max-width: 700px) {
+  body { display: grid; grid-template-rows: minmax(0,1fr) auto; height: 100vh; height: 100dvh; overflow: hidden }
+  .layout { display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); min-height: 0; width: 100% }
+  main { overflow-y: auto; overscroll-behavior-y: contain; scroll-padding-block: 16px; padding-top: 18px; padding-bottom: 24px }
+  .mobile-nav { position: relative; inset: auto; background: #18191d; -webkit-backdrop-filter: none; backdrop-filter: none }
+}
